@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>梅山学校迟到统计 (终极版)</title>
+    <!-- 图表库和弹窗库 -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+
+    <style>
+        body { font-family: 'PingFang SC', sans-serif; background: #f4f7f6; margin: 0; padding: 20px 10px; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; }
+        h1 { text-align: center; color: #4a90e2; margin-bottom: 20px; }
+        .card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        input { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; margin-bottom: 15px; box-sizing: border-box; }
+        label { font-weight: bold; display: block; margin-bottom: 5px; }
+        button { width: 100%; padding: 14px; background: #4a90e2; color: white; border: none; border-radius: 8px; font-size: 18px; font-weight: bold; cursor: pointer; }
+        .chart-box { height: 250px; width: 100%; }
+        #historyBox { max-height: 200px; overflow-y: auto; }
+        .item { padding: 10px 0; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; }
+        #loading { position: fixed; top:0; left:0; right:0; bottom:0; background: rgba(255,255,255,0.8); display: none; justify-content: center; align-items: center; font-weight: bold; z-index: 999; }
+    </style>
+</head>
+<body>
+
+<div id="loading">正在连接云端...</div>
+
+<div class="container">
+    <h1>🚀 梅山学校迟到统计</h1>
+
+    <div class="card">
+        <h3>📝 登记</h3>
+        <label>姓名</label>
+        <input type="text" id="name" placeholder="输入姓名">
+        <label>班级</label>
+        <input type="text" id="cls" list="clsList" placeholder="输入班级">
+        <datalist id="clsList">
+            <option value="一年级1班"><option value="一年级2班">
+            <option value="二年级1班"><option value="二年级2班">
+        </datalist>
+        <button onclick="submitData()">提交</button>
+    </div>
+
+    <div class="card">
+        <h3>📊 统计 (本周)</h3>
+        <button onclick="fetchData()" style="background:#666; margin-bottom:15px; font-size:14px; padding:10px;">🔄 刷新数据</button>
+        <div class="chart-box"><canvas id="chart1"></canvas></div>
+    </div>
+
+    <div class="card">
+        <h3>📋 记录</h3>
+        <div id="historyBox"></div>
+    </div>
+</div>
+
+<script>
+    // ==========================================
+    // 我已经把你截图里的 AppID 和 RestKey 填好了
+    // ==========================================
+    const APP_ID = '973f2ba06f95bab4737d25020c7859e1';
+    const API_KEY = 'eae47e8f34893eacfcbb10f49bbb948a';
+    const API_URL = 'https://api.bmobcloud.com/1/classes/Tardiness';
+
+    // 显示/隐藏加载
+    const loading = (show) => document.getElementById('loading').style.display = show ? 'flex' : 'none';
+
+    // 1. 提交数据 (使用 fetch 直接发送)
+    function submitData() {
+        const name = document.getElementById('name').value.trim();
+        const cls = document.getElementById('cls').value.trim();
+
+        if (!name || !cls) return Swal.fire('提示', '请填完信息', 'warning');
+
+        loading(true);
+
+        fetch(API_URL, {
+            method: 'POST',
+            headers: {
+                'X-Bmob-Application-Id': APP_ID,
+                'X-Bmob-REST-API-Key': API_KEY,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                studentName: name,
+                className: cls
+            })
+        })
+        .then(response => response.json())
+        .then(data => {
+            loading(false);
+            if (data.objectId) {
+                Swal.fire({icon:'success', title:'成功', timer:1000, showConfirmButton:false});
+                document.getElementById('name').value = '';
+                fetchData(); // 刷新
+            } else {
+                Swal.fire('失败', '错误代码: ' + JSON.stringify(data), 'error');
+            }
+        })
+        .catch(err => {
+            loading(false);
+            Swal.fire('网络错误', '无法连接服务器', 'error');
+        });
+    }
+
+    // 2. 获取数据
+    function fetchData() {
+        loading(true);
+        // 按时间倒序取500条
+        const url = `${API_URL}?limit=500&order=-createdAt`;
+
+        fetch(url, {
+            method: 'GET',
+            headers: {
+                'X-Bmob-Application-Id': APP_ID,
+                'X-Bmob-REST-API-Key': API_KEY,
+                'Content-Type': 'application/json'
+            }
+        })
+        .then(res => res.json())
+        .then(data => {
+            loading(false);
+            if (data.results) {
+                processData(data.results);
+            } else {
+                // 如果表不存在，data.code 可能是 101，这里当作空数据处理
+                processData([]); 
+            }
+        })
+        .catch(err => {
+            loading(false);
+            console.error(err);
+        });
+    }
+
+    // 3. 处理数据 (前端过滤本周)
+    let myChart = null;
+    function processData(list) {
+        // 计算本周时间
+        const now = new Date();
+        const day = now.getDay() || 7;
+        const start = new Date(now.setHours(0,0,0,0) - (day-1)*86400000).getTime();
+        const end = start + 7*86400000;
+
+        // 过滤
+        const weekData = list.filter(item => {
+            const t = new Date(item.createdAt).getTime();
+            return t >= start && t < end;
+        });
+
+        // 渲染列表
+        const box = document.getElementById('historyBox');
+        box.innerHTML = weekData.length ? '' : '<div style="text-align:center;color:#999">暂无数据</div>';
+        
+        const stats = {};
+
+        weekData.forEach(item => {
+            // 列表
+            box.innerHTML += `<div class="item"><span>${item.studentName} (${item.className})</span><small>${item.createdAt.substring(5,16)}</small></div>`;
+            // 统计
+            stats[item.className] = (stats[item.className] || 0) + 1;
+        });
+
+        // 渲染图表
+        const ctx = document.getElementById('chart1').getContext('2d');
+        if(myChart) myChart.destroy();
+        myChart = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: Object.keys(stats),
+                datasets: [{
+                    label: '本周迟到人数',
+                    data: Object.values(stats),
+                    backgroundColor: '#4a90e2'
+                }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, scales: {y:{beginAtZero:true, ticks:{stepSize:1}}} }
+        });
+    }
+
+    // 自动加载
+    fetchData();
+
+</script>
+</body>
+</html>
